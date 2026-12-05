@@ -1,7 +1,7 @@
 use primes::*;
 pub mod primes {
-  // Last Update: 2025-07-19 05:13
-  
+  // Last Update: 2026-12-05 12:00
+
   pub struct LinearSieve { limit: usize, primes: Vec<usize>, table: Vec<usize> }
   impl LinearSieve {
     pub fn new<N: PrimInt>(limit: N) -> Self {
@@ -53,6 +53,34 @@ pub mod primes {
       }
       divisors
     }
+  }
+
+  pub fn divisors<N: PrimInt>(mut n: N) -> Vec<N> {
+    let log2 = n.trailing_zeros() as usize;
+    n = n >> log2;
+    let mut divisors = vec![];
+    let mut k = N::one();
+    while k * k < n {
+        if (n % k).is_zero() {
+            divisors.push(k);
+            divisors.push(n / k);
+        }
+        k = k + N::one()
+    }
+    if k * k == n {
+        divisors.push(k);
+    }
+    let len = divisors.len();
+    divisors.reserve(len * log2);
+    for i in 0 .. len {
+        let mut x = divisors[i];
+        for _ in 0 .. log2 {
+            x = x << 1;
+            divisors.push(x);
+        }
+    }
+    divisors.sort();
+    divisors
   }
   
   pub fn prime_division<N: PrimInt>(n: N) -> Vec<N> {
