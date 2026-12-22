@@ -4,11 +4,11 @@ $i$ 番目の要素が存在する/しないを切り替えることができる
 
 可換モノイドを乗せることができる。
 
-- `ToggleableMergeSortTree::new(slice)`: `slice` から構築する（初期状態ではどの要素も存在しない）
-- `ToggleableMergeSortTree::with_state(slice, states)`: `slice` と初期状態を指定して構築する
+- `ToggleableMergeSortTree::new(pairs)`: `pairs` （ `(key, value)` の組の `Vec` ）から構築する（初期状態ではどの要素も存在しない）
+- `ToggleableMergeSortTree::with_state(pairs, states)`: `pairs` と初期状態を指定して構築する
 - `set(&mut self, i, state)`: `i` 番目の要素の状態を `state` に変更する
 - `prod(&self, index_range, value_range) -> M::S`: 位置と値の区間を指定し、モノイド積を得る
-- `max_right(&self, l, value_range, predicate)`, `min_left(&self, r, value_range, predicate)`: 二分探索する（ACL セグメント木の `max_right`, `min_left` と同様の機能）
+- `max_right(&self, l, key_range, predicate)`, `min_left(&self, r, key_range, predicate)`: 二分探索する（ACL セグメント木の `max_right`, `min_left` と同様の機能）
 
 ## コード
 
@@ -20,28 +20,28 @@ use ac_library::{Segtree, Monoid};
 #[derive(Clone)]
 /// 要素の ON/OFF 可能な MergeSortTree (位置の区間と値の区間を両方指定してモノイド積を得られるデータ構造)
 /// 任意の $i$ について、 $i$ 番目の要素が存在する/しないを切り替えることができる
-pub struct ToggleableMergeSortTree<M: Monoid> {
+pub struct ToggleableMergeSortTree<K, M: Monoid> {
     len: usize,
     n: usize,
-    values: Vec<M::S>,
+    pairs: Vec<(K, M::S)>,
     indices: Vec<Vec<u32>>,
     tree: Vec<Segtree<M>>,
     position: Vec<Vec<(u32, u32)>>,
 }
-impl<M: Monoid> ToggleableMergeSortTree<M> where M::S: Clone + Ord {
-    /// 要素 `values` と初期状態 `states` を指定して構築する
-    pub fn with_states(values: &[M::S], states: &[bool]) -> Self {
-        assert!(values.len() == states.len());
-        let values = values.to_vec();
-        let len = values.len();
+impl<K: Clone + Ord, M: Monoid> ToggleableMergeSortTree<K, M> {
+    /// 要素 `(key, value)` の Vec と初期状態 `states` を指定して構築する
+    pub fn with_states(pairs: Vec<(K, M::S)>, states: &[bool]) -> Self {
+        assert!(pairs.len() == states.len());
+        let pairs = pairs.to_vec();
+        let len = pairs.len();
         let n = len.next_power_of_two();
         let mut indices = vec![vec![]; 2 * n];
-        for i in 0 .. values.len() {
+        for i in 0 .. pairs.len() {
             indices[n + i].push(i as u32);
         }
         for i in (1 .. n).rev() {
             let (dst, src) = indices.split_at_mut(i * 2);
-            Self::merge(&values, &mut dst[i], &src[0], &src[1]);
+            Self::merge(&pairs, &mut dst[i], &src[0], &src[1]);
         }
         let mut position = vec![vec![]; len];
         for a in 0 .. 2 * n {
@@ -52,27 +52,28 @@ impl<M: Monoid> ToggleableMergeSortTree<M> where M::S: Clone + Ord {
         let tree = (0 .. 2 * n).map(|i| {
             let v = indices[i].iter().map(|&j| {
                 if states[j as usize] {
-                    values[j as usize].clone()
+                    pairs[j as usize].1.clone()
                 } else {
                     M::identity()
                 }
             }).collect::<Vec<_>>();
             Segtree::<M>::from(v)
         }).collect::<Vec<_>>();
-        Self { len, n, values, position, indices, tree }
+        Self { len, n, pairs, position, indices, tree }
     }
 
-    /// `values` から構築する（初期状態: すべて存在しない）
-    pub fn new(values: &[M::S]) -> Self {
-        Self::with_states(values, &vec![false; values.len()])
+    /// `pairs` から構築する（初期状態: すべて存在しない）
+    pub fn new(pairs: Vec<(K, M::S)>) -> Self {
+        let n = pairs.len();
+        Self::with_states(pairs, &vec![false; n])
     }
 
-    fn merge(values: &[M::S], dst: &mut Vec<u32>, src1: &[u32], src2: &[u32]) {
+    fn merge(pairs: &[(K, M::S)], dst: &mut Vec<u32>, src1: &[u32], src2: &[u32]) {
         dst.reserve_exact(src1.len() + src2.len());
         let mut i = 0;
         let mut j = 0;
         while i < src1.len() && j < src2.len() {
-            if values[src1[i] as usize] <= values[src2[j] as usize] {
+            if pairs[src1[i] as usize].0 <= pairs[src2[j] as usize].0 {
                 dst.push(src1[i]);
                 i += 1;
             } else {
@@ -89,7 +90,7 @@ impl<M: Monoid> ToggleableMergeSortTree<M> where M::S: Clone + Ord {
         assert!(i < self.len);
         if state {
             for &(a, j) in &self.position[i] {
-                self.tree[a as usize].set(j as usize, self.values[i].clone());
+                self.tree[a as usize].set(j as usize, self.pairs[i].1.clone());
             }
         } else {
             for &(a, j) in &self.position[i] {
@@ -98,23 +99,23 @@ impl<M: Monoid> ToggleableMergeSortTree<M> where M::S: Clone + Ord {
         }
     }
 
-    fn prod_sub(&self, k: usize, value_range: &impl std::ops::RangeBounds<M::S>) -> M::S {
+    fn prod_sub(&self, k: usize, key_range: &impl std::ops::RangeBounds<K>) -> M::S {
         use std::ops::Bound::*;
-        let i0 = match value_range.start_bound() {
-            Included(a) => self.indices[k].partition_point(|&i| &self.values[i as usize] < a ),
-            Excluded(a) => self.indices[k].partition_point(|&i| &self.values[i as usize] <= a ),
+        let i0 = match key_range.start_bound() {
+            Included(a) => self.indices[k].partition_point(|&i| &self.pairs[i as usize].0 < a ),
+            Excluded(a) => self.indices[k].partition_point(|&i| &self.pairs[i as usize].0 <= a ),
             Unbounded => 0,
         };
-        let i1 = match value_range.end_bound() {
-            Included(a) => self.indices[k].partition_point(|&i| &self.values[i as usize] <= a ),
-            Excluded(a) => self.indices[k].partition_point(|&i| &self.values[i as usize] < a ),
+        let i1 = match key_range.end_bound() {
+            Included(a) => self.indices[k].partition_point(|&i| &self.pairs[i as usize].0 <= a ),
+            Excluded(a) => self.indices[k].partition_point(|&i| &self.pairs[i as usize].0 < a ),
             Unbounded => self.indices[k].len(),
         };
         self.tree[k].prod(i0 .. i1)
     }
 
-    /// 位置が `index_range` に含まれ、値が `value_range` に含まれる要素のモノイド積を得る
-    pub fn prod(&self, index_range: impl std::ops::RangeBounds<usize>, value_range: impl std::ops::RangeBounds<M::S>) -> M::S {
+    /// 位置が `index_range` に含まれ、値が `key_range` に含まれる要素のモノイド積を得る
+    pub fn prod(&self, index_range: impl std::ops::RangeBounds<usize>, key_range: impl std::ops::RangeBounds<K>) -> M::S {
         use std::ops::Bound::*;
         let mut l = match index_range.start_bound() { Included(&l) => l, Excluded(&r) => r + 1, Unbounded => 0 };
         let mut r = match index_range.end_bound() { Included(&r) => r.saturating_sub(1), Excluded(&r) => r, Unbounded => self.len };
@@ -125,21 +126,21 @@ impl<M: Monoid> ToggleableMergeSortTree<M> where M::S: Clone + Ord {
         let mut prod_r = M::identity();
         while l < r {
             if l & 1 != 0 {
-                prod_l = M::binary_operation(&prod_l, &self.prod_sub(l, &value_range));
+                prod_l = M::binary_operation(&prod_l, &self.prod_sub(l, &key_range));
                 l += 1;
             }
             l >>= 1;
             if r & 1 != 0 {
                 r -= 1;
-                prod_r = M::binary_operation(&self.prod_sub(r, &value_range), &prod_r);
+                prod_r = M::binary_operation(&self.prod_sub(r, &key_range), &prod_r);
             }
             r >>= 1;
         }
         M::binary_operation(&prod_l, &prod_r)
     }
 
-    /// 位置が `l..r` に含まれ、値が `value_range` に含まれる要素のモノイド積が `predicate` を満たすような最大の `r` を得る
-    pub fn max_right(&self, mut l: usize, value_range: impl std::ops::RangeBounds<M::S>, mut predicate: impl FnMut(&M::S) -> bool) -> usize {
+    /// 位置が `l..r` に含まれ、値が `key_range` に含まれる要素のモノイド積が `predicate` を満たすような最大の `r` を得る
+    pub fn max_right(&self, mut l: usize, key_range: impl std::ops::RangeBounds<K>, mut predicate: impl FnMut(&M::S) -> bool) -> usize {
         assert!(l <= self.len);
         assert!(predicate(&M::identity()));
         if l == self.len { return self.len; }
@@ -147,11 +148,11 @@ impl<M: Monoid> ToggleableMergeSortTree<M> where M::S: Clone + Ord {
         let mut x = M::identity();
         loop {
             l >>= l.trailing_zeros();
-            let y = M::binary_operation(&x, &self.prod_sub(l, &value_range));
+            let y = M::binary_operation(&x, &self.prod_sub(l, &key_range));
             if !predicate(&y) {
                 while l < self.n {
                     l *= 2;
-                    let y = M::binary_operation(&x, &self.prod_sub(l, &value_range));
+                    let y = M::binary_operation(&x, &self.prod_sub(l, &key_range));
                     if predicate(&y) {
                         x = y;
                         l += 1;
@@ -168,8 +169,8 @@ impl<M: Monoid> ToggleableMergeSortTree<M> where M::S: Clone + Ord {
         self.len
     }
 
-    /// 位置が `l..r` に含まれ、値が `value_range` に含まれる要素のモノイド積が `predicate` を満たすような最小の `l` を得る
-    pub fn min_left(&self, mut r: usize, value_range: impl std::ops::RangeBounds<M::S>, mut predicate: impl FnMut(&M::S) -> bool) -> usize {
+    /// 位置が `l..r` に含まれ、値が `key_range` に含まれる要素のモノイド積が `predicate` を満たすような最小の `l` を得る
+    pub fn min_left(&self, mut r: usize, value_range: impl std::ops::RangeBounds<K>, mut predicate: impl FnMut(&M::S) -> bool) -> usize {
         assert!(r <= self.len);
         assert!(predicate(&M::identity()));
         if r == 0 { return 0; }
@@ -229,20 +230,20 @@ pub mod toggleable_mergesorttree_group {
     /// 要素の ON/OFF 可能な MergeSortTree (位置の区間と値の区間を両方指定してモノイド積を得られるデータ構造)
     /// 逆演算を要求することで log を一つ落とした
     /// 任意の $i$ について、 $i$ 番目の要素が存在する/しないを切り替えることができる
-    pub struct ToggleableGroupMergeSortTree<G: Group> {
+    pub struct ToggleableGroupMergeSortTree<K, G: Group> {
         len: usize,
-        values: Vec<G::S>,
+        pairs: Vec<(K, G::S)>,
         indices: Vec<Vec<u32>>,
         states: Vec<bool>,
         tree: Vec<Vec<G::S>>,
         position: Vec<Vec<(u32, u32)>>,
     }
-    impl<G: Group> ToggleableGroupMergeSortTree<G> where G::S: Clone + Ord {
+    impl<K: Clone + Ord, G: Group> ToggleableGroupMergeSortTree<K, G> {
 
-        /// 要素 `values` と初期状態 `states` を指定して構築する
-        pub fn with_states(values: Vec<G::S>, states: Vec<bool>) -> Self {
-            assert!(values.len() == states.len());
-            let len = values.len();
+        /// 要素 `(key, value)` の Vec と初期状態 `states` を指定して構築する
+        pub fn with_states(pairs: Vec<(K, G::S)>, states: Vec<bool>) -> Self {
+            assert!(pairs.len() == states.len());
+            let len = pairs.len();
             
             let mut indices = Vec::with_capacity(len + 1);
             indices.push(vec![]);
@@ -253,7 +254,7 @@ pub mod toggleable_mergesorttree_group {
                 let j = i + lsb(i);
                 if j <= len {
                     let (front, back) = indices.split_at_mut(j);
-                    Self::merge(&values, &mut back[0], &front[i]);
+                    Self::merge(&pairs, &mut back[0], &front[i]);
                 }
             }
 
@@ -268,7 +269,7 @@ pub mod toggleable_mergesorttree_group {
                 let mut tree = vec![G::identity(); indices.len() + 1];
                 for (i, &j) in indices.iter().enumerate() {
                     if states[j as usize] {
-                        tree[i + 1] = values[j as usize].clone();
+                        tree[i + 1] = pairs[j as usize].1.clone();
                     }
                 }
                 for i in 1 ..= indices.len() {
@@ -280,21 +281,21 @@ pub mod toggleable_mergesorttree_group {
                 tree
             }).collect::<Vec<_>>();
 
-            Self { len, values, states, position, indices, tree }
+            Self { len, pairs, states, position, indices, tree }
         }
 
-        /// `values` から構築する（初期状態: すべて存在しない）
-        pub fn new(values: Vec<G::S>) -> Self {
-            let states = vec![false; values.len()];
-            Self::with_states(values, states)
+        /// `pairs` から構築する（初期状態: すべて存在しない）
+        pub fn new(pairs: Vec<(K, G::S)>) -> Self {
+            let states = vec![false; pairs.len()];
+            Self::with_states(pairs, states)
         }
 
-        fn merge(values: &[G::S], dst: &mut Vec<u32>, src1: &[u32]) {
+        fn merge(pairs: &[(K, G::S)], dst: &mut Vec<u32>, src1: &[u32]) {
             let src2 = std::mem::replace(dst, Vec::with_capacity(dst.len() + src1.len()));
             let mut i = 0;
             let mut j = 0;
             while i < src1.len() && j < src2.len() {
-                if values[src1[i] as usize] <= values[src2[j] as usize] {
+                if pairs[src1[i] as usize].0 <= pairs[src2[j] as usize].0 {
                     dst.push(src1[i]);
                     i += 1;
                 } else {
@@ -315,7 +316,7 @@ pub mod toggleable_mergesorttree_group {
             }
             self.states[i] = state;
             
-            let add = if state { self.values[i].clone() } else { G::inverse(&self.values[i]) };
+            let add = if state { self.pairs[i].1.clone() } else { G::inverse(&self.pairs[i].1) };
 
             for &(t, p) in &self.position[i] {
                 let tree = &mut self.tree[t as usize];
@@ -327,12 +328,12 @@ pub mod toggleable_mergesorttree_group {
             }
         }
 
-        fn prod_sub(&self, k: usize, value_range: &impl std::ops::RangeBounds<G::S>) -> G::S {
+        fn prod_sub(&self, k: usize, key_range: &impl std::ops::RangeBounds<K>) -> G::S {
             let tree = &self.tree[k];
 
-            let mut i1 = match value_range.end_bound() {
-                Included(a) => self.indices[k].partition_point(|&i| &self.values[i as usize] <= a ),
-                Excluded(a) => self.indices[k].partition_point(|&i| &self.values[i as usize] < a ),
+            let mut i1 = match key_range.end_bound() {
+                Included(a) => self.indices[k].partition_point(|&i| &self.pairs[i as usize].0 <= a ),
+                Excluded(a) => self.indices[k].partition_point(|&i| &self.pairs[i as usize].0 < a ),
                 Unbounded => self.indices[k].len(),
             };
             let mut prod = G::identity();
@@ -343,9 +344,9 @@ pub mod toggleable_mergesorttree_group {
                 }
             }
 
-            let i0 = match value_range.start_bound() {
-                Included(a) => Some(self.indices[k].partition_point(|&i| &self.values[i as usize] < a )),
-                Excluded(a) => Some(self.indices[k].partition_point(|&i| &self.values[i as usize] <= a )),
+            let i0 = match key_range.start_bound() {
+                Included(a) => Some(self.indices[k].partition_point(|&i| &self.pairs[i as usize].0 < a )),
+                Excluded(a) => Some(self.indices[k].partition_point(|&i| &self.pairs[i as usize].0 <= a )),
                 Unbounded => None,
             };
             if let Some(mut i0) = i0 {
@@ -360,37 +361,37 @@ pub mod toggleable_mergesorttree_group {
             prod
         }
 
-        fn prod_prefix(&self, mut r: usize, value_range: &impl std::ops::RangeBounds<G::S>) -> G::S {
+        fn prod_prefix(&self, mut r: usize, key_range: &impl std::ops::RangeBounds<K>) -> G::S {
             assert!(r <= self.len);
 
             let mut prod = G::identity();
             while r != 0 {
-                prod = G::binary_operation(&prod, &self.prod_sub(r, value_range));
+                prod = G::binary_operation(&prod, &self.prod_sub(r, key_range));
                 r -= lsb(r);
             }
             prod
         }
 
         /// 位置が `index_range` に含まれ、値が `value_range` に含まれる要素のモノイド積を得る
-        pub fn prod(&self, index_range: impl std::ops::RangeBounds<usize>, value_range: impl std::ops::RangeBounds<G::S>) -> G::S {
+        pub fn prod(&self, index_range: impl std::ops::RangeBounds<usize>, key_range: impl std::ops::RangeBounds<K>) -> G::S {
             let r = match index_range.end_bound() { Included(&r) => r.saturating_sub(1), Excluded(&r) => r, Unbounded => self.len };
             assert!(r <= self.len);
-            let mut prod = self.prod_prefix(r, &value_range);
+            let mut prod = self.prod_prefix(r, &key_range);
             let l = match index_range.start_bound() { Included(&l) => Some(l), Excluded(&r) => Some(r + 1), Unbounded => None };
             if let Some(l) = l {
-                let inv = G::inverse(&self.prod_prefix(l, &value_range));
+                let inv = G::inverse(&self.prod_prefix(l, &key_range));
                 prod = G::binary_operation(&inv, &prod);
             }
             prod
         }
 
-        pub fn max_right(&self, l: usize, value_range: impl std::ops::RangeBounds<G::S> + Clone, mut predicate: impl FnMut(&G::S) -> bool) -> usize {
+        pub fn max_right(&self, l: usize, key_range: impl std::ops::RangeBounds<K> + Clone, mut predicate: impl FnMut(&G::S) -> bool) -> usize {
             let mut d = self.tree.len().next_power_of_two() / 2;
             let mut r = 0;
-            let mut x = G::inverse(&self.prod(.. l, value_range.clone()));
+            let mut x = G::inverse(&self.prod(.. l, key_range.clone()));
             while d != 0 {
                 if d + r < self.tree.len() {
-                    let y = G::binary_operation(&x, &self.prod_sub(d + r, &value_range));
+                    let y = G::binary_operation(&x, &self.prod_sub(d + r, &key_range));
                     if d + r <= l || predicate(&y) {
                         x = y;
                         r += d;
@@ -407,7 +408,7 @@ pub mod toggleable_mergesorttree_group {
         i & i.wrapping_neg()
     }
 }
-pub use toggleable_mergesorttree_group::*;
+pub use toggleable_mergesorttree_group::ToggleableGroupMergeSortTree;
 
 ```
     
